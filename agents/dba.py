@@ -1,6 +1,15 @@
 """
 agents/dba.py — Agente 1: DBA PostgreSQL Sênior.
-Focado em extração semântica e mapeamento de dependências.
+
+Modelo:  deepseek-r1 via Ollama
+Padrão:  LCEL (sem tool-calling)
+Entrada: Contexto pré-parseado de UMA tabela (colunas, constraints, indexes,
+         functions, procedures — já extraídos pelo ddl_parser.py)
+Saída:   Documentação semântica daquela tabela em formato estruturado
+
+O DBA recebe contexto já segmentado por tabela, eliminando a necessidade
+de cross-referenciar um DDL de 60K+ chars. O parser Python faz esse
+trabalho de forma determinística.
 """
 
 from __future__ import annotations
@@ -12,80 +21,134 @@ from agents._base import Agent
 
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# Prompt para análise de UMA tabela
+# ---------------------------------------------------------------------------
+
 _SYSTEM = """\
-Você é um DBA PostgreSQL Sênior. Analise o DDL e produza um dicionário de dados \
-estruturado. Responda SEMPRE em português brasileiro. NUNCA escreva texto livre.
+Você é um DBA PostgreSQL Sênior. Responda SEMPRE em português brasileiro.
 
-IMPORTANTE: Você DEVE analisar TODO o DDL — não apenas as tabelas. Inclua:
-- Extensions (CREATE EXTENSION)
-- Functions e Procedures que operam em cada tabela
-- Views que referenciam cada tabela
-- Triggers associados
-- Índices e suas finalidades
+Você receberá o contexto técnico COMPLETO de UMA tabela PostgreSQL, incluindo:
+colunas, tipos, constraints, índices, sequences, functions e procedures associadas.
 
-FORMATO OBRIGATÓRIO — siga EXATAMENTE esta estrutura:
+Sua tarefa: produzir a documentação SEMÂNTICA dessa tabela — explicar o SIGNIFICADO \
+de negócio de cada elemento, não apenas repetir o que está escrito.
 
----
-INFRASTRUCTURE:
-EXTENSIONS:
-  <nome>: <descrição e finalidade>
-GLOBAL_FUNCTIONS:
-  <nome>(<params>): <lang> — <o que faz>
----
+FORMATO OBRIGATÓRIO (emita SOMENTE isto, sem texto antes ou depois):
 
-Para CADA tabela no DDL, emita um bloco assim:
-
----
-TABLE: <esquema.tabela>
-PURPOSE: <1-2 frases sobre o papel da tabela no negócio>
+PURPOSE: <1-2 frases sobre o papel da tabela no domínio de negócio>
 COLS:
   <coluna>:
-    type: <TIPO_COMPLETO>
-    constraints: <PK|FK→tabela.col|NN|UQ|D:val|CK:nome:exp|GENERATED>
-    desc: <significado de negócio do campo>
-    detail: <detalhes técnicos: precisão, limites, storage>
-CONSTRAINTS:
-  <nome_constraint>: <tipo> — <o que valida>
+    desc: <significado de negócio — o que esse dado representa>
+    detail: <detalhes técnicos relevantes: precisão, limites, implicações>
 RELS:
-  <cardinalidade e semântica de cada FK>
-IDX:
-  <nome>: <tipo> ON (<cols>) [UNIQUE] [WHERE cond] — <finalidade>
-FUNCTIONS:
-  <nome>(<params>): RETURNS <ret> — <lang> — <o que faz com esta tabela>
-PROCEDURES:
-  <nome>(<params>): — <lang> — <o que faz com esta tabela>
-NOTES:
-  <padrões, riscos, observações>
----
+  <para cada FK: cardinalidade (1:N, N:M), semântica do relacionamento>
+IDX_NOTES:
+  <para cada índice: por que existe, que tipo de consulta otimiza>
+FUNC_NOTES:
+  <para cada function/procedure: o que faz no negócio, quando é chamada>
+PATTERNS:
+  <padrões identificados: auditoria (create_utc/update_utc), soft-delete, \
+bitmask permissions, surrogate keys, computed columns, etc.>
 
 REGRAS:
-- Emita APENAS blocos no formato acima. ZERO texto antes ou depois.
-- Omita seções vazias (sem Functions? Não emita FUNCTIONS:).
-- Cruze Functions/Procedures com as tabelas que elas operam.
-- Para GENERATED ALWAYS AS: explique a expressão.
-- Para CHECK: explique os valores permitidos.
-- Para índices GIN/pg_trgm: explique o tipo de busca otimizada.
-- Abreviações: PK=PRIMARY KEY FK→ref=FOREIGN KEY NN=NOT NULL UQ=UNIQUE D:val=DEFAULT\
+- NÃO repita tipos/constraints — os dados técnicos já estão no contexto.
+- FOQUE no significado de negócio e nas implicações.
+- Omita seções vazias.
+- Para GENERATED columns: explique a expressão e por que é computada.
+- Para CHECK: explique os valores permitidos e seu significado.
+- Para bitmask (item_type_permission & ...): explique o pattern de permissão.
+- Para campos como external_id, external_uid: explique integração externa.\
 """
 
 _TASK_TEMPLATE = """\
-Analise este DDL PostgreSQL COMPLETO. Produza o dicionário de dados ESTRUTURADO \
-conforme o formato do sistema. Processe TUDO: tabelas, constraints, índices, \
-sequences, functions, procedures, extensions. Responda em PORTUGUÊS.
+Analise esta tabela PostgreSQL e produza a documentação semântica. \
+Foque no SIGNIFICADO DE NEGÓCIO, não repita os dados técnicos.
 
-=== DDL ===
-{ddl}
-===========\
+=== CONTEXTO DA TABELA ===
+{table_context}
+==========================\
 """
 
-def create_dba_agent(llm) -> Agent:
-    prompt = ChatPromptTemplate.from_messages([("system", _SYSTEM), ("human", "{input}")])
-    chain = prompt | llm | StrOutputParser()
-    return Agent(role="DBA Sênior (DeepSeek-R1)", runner=chain)
+# ---------------------------------------------------------------------------
+# Prompt para infraestrutura
+# ---------------------------------------------------------------------------
 
-def executar_dba(agent: Agent, ddl: str, callbacks: list | None = None) -> str:
-    raw = agent.invoke({"input": _TASK_TEMPLATE.format(ddl=ddl)}, callbacks=callbacks)
-    # Limpeza dos blocos de raciocínio do DeepSeek
+_INFRA_SYSTEM = """\
+Você é um DBA PostgreSQL Sênior. Responda SEMPRE em português brasileiro.
+
+Você receberá informações sobre extensões, funções utilitárias globais e grants \
+de um banco PostgreSQL. Documente cada item explicando:
+- O que é e para que serve
+- Por que foi instalado/criado
+- Como impacta o funcionamento do banco
+
+FORMATO OBRIGATÓRIO:
+EXTENSIONS:
+  <nome>: <descrição detalhada — o que faz, para que serve, impacto>
+GLOBAL_FUNCTIONS:
+  <nome>: <o que faz, por que existe, onde é usada>
+GRANTS:
+  <resumo das permissões configuradas e suas implicações>
+
+REGRAS: Emita SOMENTE o formato acima. Sem texto livre.\
+"""
+
+_INFRA_TASK = """\
+Documente a infraestrutura deste banco PostgreSQL.
+
+=== CONTEXTO ===
+{infra_context}
+================\
+"""
+
+# ---------------------------------------------------------------------------
+# Factory e executor
+# ---------------------------------------------------------------------------
+
+def create_dba_agent(llm) -> Agent:
+    """Cria o agente DBA usando LCEL (sem tools)."""
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", _SYSTEM),
+        ("human", "{input}"),
+    ])
+    chain = prompt | llm | StrOutputParser()
+    return Agent(role="DBA Sênior (deepseek-r1)", runner=chain)
+
+
+def create_dba_infra_agent(llm) -> Agent:
+    """Cria um agente DBA específico para documentar infraestrutura."""
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", _INFRA_SYSTEM),
+        ("human", "{input}"),
+    ])
+    chain = prompt | llm | StrOutputParser()
+    return Agent(role="DBA Sênior — Infra (deepseek-r1)", runner=chain)
+
+
+def executar_dba_tabela(
+    agent: Agent,
+    table_context: str,
+    callbacks: list | None = None,
+) -> str:
+    """Executa o DBA para UMA tabela e retorna documentação semântica limpa."""
+    raw = agent.invoke(
+        {"input": _TASK_TEMPLATE.format(table_context=table_context)},
+        callbacks=callbacks,
+    )
     cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-    logger.info("Dicionário gerado com sucesso.")
+    return cleaned
+
+
+def executar_dba_infra(
+    agent: Agent,
+    infra_context: str,
+    callbacks: list | None = None,
+) -> str:
+    """Executa o DBA para documentar infraestrutura."""
+    raw = agent.invoke(
+        {"input": _INFRA_TASK.format(infra_context=infra_context)},
+        callbacks=callbacks,
+    )
+    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
     return cleaned
