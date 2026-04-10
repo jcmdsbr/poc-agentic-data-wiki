@@ -1,0 +1,12 @@
+# LangChain core
+langchain>=0.3.0,<1.0.0
+langchain-core>=0.3.0,<1.0.0
+
+# Provider: Ollama (deepseek-r1 + llama3.2:1b)
+langchain-ollama>=0.2.0,<1.0.0
+
+# HTTP — chamadas à API do Azure DevOps Wiki
+requests>=2.31.0,<3.0.0
+
+# Carregamento do .env
+python-dotenv>=1.0.1,<2.0.0
