@@ -1,9 +1,10 @@
 """
 config.py — Fábricas de LLM e validação de configuração.
 
-Dois modelos via Ollama:
+Modelos via Ollama:
   - DBA Sênior:     deepseek-r1  (análise + raciocínio pesado)
-  - Líder Técnico:  llama3.2:1b  (tool-calling leve)
+  - Líder Técnico:  hermes3:8b   (geração de markdown)
+  - Desenvolvedor:  hermes3:8b   (tool-calling)
 """
 
 from __future__ import annotations
@@ -101,8 +102,8 @@ def create_dba_llm() -> _ResilientLLM:
 
 
 def create_tech_lead_llm() -> _ResilientLLM:
-    """LLM do Agente 2 — Líder Técnico: llama3.2:1b via Ollama."""
-    model = os.getenv("TECH_LEAD_MODEL", "llama3.2:1b")
+    """LLM do Agente 2 — Líder Técnico: hermes3:8b via Ollama."""
+    model = os.getenv("TECH_LEAD_MODEL", "hermes3:8b")
     base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     llm = ChatOllama(model=model, base_url=base_url, temperature=0)
     return _ResilientLLM(llm)

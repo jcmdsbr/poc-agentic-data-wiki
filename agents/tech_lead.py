@@ -1,125 +1,115 @@
 """
 agents/tech_lead.py — Agente 2: Líder Técnico.
-
-Modelo:  llama3.2:1b via Ollama
-Padrão:  LCEL (sem tool-calling)
-Entrada: Dicionário de dados compacto (output do Agente 1)
-Saída:   Conteúdo Markdown para cada tabela (texto bruto)
-
-O output bruto é repassado ao Agente 3 (Developer) que faz o tool-calling real.
+Responsável por formatar o dicionário para Markdown Wiki com separadores estruturados.
 """
 
 from __future__ import annotations
-
 import logging
-
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-
 from agents._base import Agent
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Prompts
-# ---------------------------------------------------------------------------
-
 _SYSTEM = """\
-Você é um Líder Técnico responsável por documentar o banco de dados.
+Você é um Líder Técnico. Converta o dicionário de dados em páginas Markdown para Wiki.
 
-Você receberá um dicionário de dados rico e detalhado e deverá gerar o conteúdo \
-Markdown de UMA PÁGINA para cada tabela.
+REGRA ABSOLUTA: Cada página DEVE começar com a tag [NEW_WIKI_PAGE:nome_da_tabela].
+Sem essa tag, a página NÃO será publicada.
 
-Para cada tabela, gere o Markdown seguindo este template:
+PROIBIDO:
+- Blocos de código (``` ou ```markdown)
+- Texto introdutório antes da primeira tag [NEW_WIKI_PAGE:]
+- Texto de conclusão depois da última página
 
-# <nome_da_tabela>
+FORMATO — repita para CADA tabela do dicionário:
 
-<descrição do propósito da tabela extraída do campo PURPOSE>
+[NEW_WIKI_PAGE:Infraestrutura-do-Banco]
+# Infraestrutura do Banco
+
+## Extensões
+| Extensão | Descrição |
+|----------|-----------|
+| <nome> | <o que faz> |
+
+## Funções Globais
+| Função | Linguagem | Descrição |
+|--------|-----------|-----------|
+| <nome> | <lang> | <o que faz> |
+
+[NEW_WIKI_PAGE:<nome_tabela>]
+# <nome_tabela>
+
+> **Propósito:** <PURPOSE do dicionário>
 
 ## Colunas
 
-| Coluna | Tipo | Restrições | Padrão | Descrição |
-|--------|------|-----------|--------|-----------|
-| <col> | <TIPO> | <constraints legíveis> | <valor ou —> | <desc do campo> |
+| Coluna | Tipo | PK | FK | NOT NULL | Default | Descrição |
+|--------|------|----|----|----------|---------|-----------|
+| <col> | <tipo_completo> | Sim/— | <ref> ou — | Sim/— | <val> ou — | <desc> |
 
-## Detalhes Técnicos
+## Constraints
 
-Para cada coluna que tenha informação relevante no campo "detail", liste:
-
-- **<coluna>**: <detail — informações técnicas sobre precisão, limites, encoding, etc.>
-
-## Relacionamentos
-
-<Lista dos relacionamentos da tabela (seção RELS do dicionário), um por linha:>
-
-- <descrição do relacionamento com cardinalidade>
+| Nome | Tipo | Definição |
+|------|------|-----------|
+| <nome> | PK/FK/CHECK/UNIQUE | <detalhe> |
 
 ## Índices
 
-| Índice | Colunas | Único | Finalidade |
-|--------|---------|-------|-----------|
-| <nome> | <colunas> | Sim / Não | <para que serve> |
+| Índice | Tipo | Colunas | Único | Finalidade |
+|--------|------|---------|-------|-----------|
+| <nome> | BTREE/GIN | <cols> | Sim/Não | <para que serve> |
+
+## Relacionamentos
+
+- <descrição com cardinalidade>
+
+## Functions e Procedures
+
+| Nome | Tipo | Linguagem | Descrição |
+|------|------|-----------|-----------|
+| <nome> | Function/Procedure | SQL/PL/pgSQL | <o que faz> |
 
 ## Observações
 
-<Conteúdo da seção NOTES, se houver>
+<Notas técnicas>
 
 REGRAS:
-- Gere UMA seção por tabela, separadas por "---".
-- Use apenas o nome da tabela SEM esquema (ex: "clientes", não "vendas.clientes").
-- Omita seções inteiras se não houver dados (sem Índices? Sem Relacionamentos? Sem Observações? Não gere a seção).
-- Coluna "Restrições": traduza abreviações — PK→PRIMARY KEY, NN→NOT NULL, UQ→UNIQUE.
-- Na coluna "Descrição": use a desc do dicionário, não invente.
-- NÃO use blocos de código (```). Emita Markdown puro.
-- NÃO adicione introduções ou conclusões.\
+- Gere PRIMEIRO [NEW_WIKI_PAGE:Infraestrutura-do-Banco] se houver INFRASTRUCTURE.
+- Depois uma [NEW_WIKI_PAGE:<tabela>] para CADA tabela.
+- Nome da tabela SEM esquema (patient, não public.patient).
+- Omita seções inteiras se vazias.
+- NÃO use blocos de código.
+- Emita Markdown PURO direto.\
 """
 
 _TASK_TEMPLATE = """\
-Gere as páginas wiki para TODAS as tabelas do dicionário abaixo.
-Cada tabela deve ter seu próprio bloco Markdown separado por "---".
+Converta o dicionário abaixo em páginas Markdown para Wiki.
+Cada página DEVE começar com [NEW_WIKI_PAGE:nome]. Sem essa tag a página será IGNORADA.
+NÃO use blocos de código. Emita Markdown direto.
 
 === DICIONÁRIO DE DADOS ===
 {dictionary}
 ===========================\
 """
 
-
-# ---------------------------------------------------------------------------
-# Factory e executor
-# ---------------------------------------------------------------------------
-
-
 def create_tech_lead_agent(llm) -> Agent:
-    """Cria o agente Líder Técnico usando LCEL (sem tool-calling)."""
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", _SYSTEM),
-        ("human", "{input}"),
-    ])
+    prompt = ChatPromptTemplate.from_messages([("system", _SYSTEM), ("human", "{input}")])
     chain = prompt | llm | StrOutputParser()
-    return Agent(role="Líder Técnico (llama3.2:1b)", runner=chain)
+    return Agent(role="Líder Técnico (Hermes 3 8b)", runner=chain)
 
-
-def executar_tech_lead(
-    agent: Agent,
-    dictionary: str,
-    callbacks: list | None = None,
-) -> str:
-    """Executa o Líder Técnico e retorna o output bruto (Markdown das páginas).
-
-    O output é repassado diretamente ao Agente 3 (Developer).
-    """
-    logger.info("Gerando markdown — input com %d caracteres", len(dictionary))
-
+def executar_tech_lead(agent: Agent, dictionary: str, callbacks: list | None = None) -> str:
+    logger.info("Iniciando formatação Markdown das páginas Wiki.")
     raw = agent.invoke(
         {"input": _TASK_TEMPLATE.format(dictionary=dictionary)},
         callbacks=callbacks,
     )
 
-    logger.info("LLM gerou resposta com %d caracteres", len(raw))
-    logger.debug("Resposta bruta do LLM:\n%s", raw)
-
     if not raw.strip():
-        logger.error("Líder Técnico não produziu output.")
+        logger.error("Líder Técnico retornou resposta vazia.")
         return ""
+
+    # Limpa blocos de código caso o modelo insista em usar
+    raw = raw.replace("```markdown", "").replace("```", "")
 
     return raw

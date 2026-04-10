@@ -1,113 +1,68 @@
 """
 agents/developer.py — Agente 3: Desenvolvedor.
-
-Modelo:  hermes3:8b via Ollama
-Padrão:  AgentExecutor com tool-calling real
-Entrada: Output bruto do Líder Técnico (Markdown por tabela)
-Saída:   Páginas publicadas na wiki do Azure DevOps via AzureDevOpsWikiTool
-
-hermes3:8b (NousResearch) é treinado para function calling nativo.
-Ele interpreta o Markdown recebido, identifica cada tabela e chama
-create_wiki_page com table_name + content corretos.
+Publica páginas na Wiki do Azure DevOps usando orquestração externa (Python Loop).
 """
 
 from __future__ import annotations
-
 import logging
-
+import re
 from langchain_core.tools import BaseTool
-
 from agents._base import Agent, make_tool_agent
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Prompts
-# ---------------------------------------------------------------------------
-
 _SYSTEM = """\
-Você é um Desenvolvedor responsável por publicar páginas na wiki do Azure DevOps.
+Você é um Engenheiro DevOps. Sua tarefa é publicar UMA página por vez na Wiki do Azure DevOps.
+Use a ferramenta 'create_wiki_page'.
 
-Você receberá um texto contendo a documentação de várias tabelas de banco de dados.\
-Cada tabela está descrita em Markdown, separada da próxima por "---" ou por um \
-novo título "# <tabela>".
-
-SUA TAREFA:
-1. Identifique cada tabela no texto (cada seção começando com "# <nome>").
-2. Para CADA tabela, chame a ferramenta 'create_wiki_page' com:
-   - table_name: o nome da tabela extraído do título "# <nome>" \
-(ex: "clientes", "pedidos"). Apenas o nome, sem esquema, sem "#".
-   - content: o Markdown COMPLETO daquela tabela (do "# <nome>" até \
-antes do próximo "---" ou "# <outra>" ou fim do texto).
-3. Aguarde a resposta ("SUCESSO" ou "ERRO") antes de processar a próxima tabela.
-4. Ao final, informe quantas páginas foram criadas/atualizadas e quantas falharam.
-
-REGRAS:
-- Chame create_wiki_page UMA VEZ por tabela.
-- Não modifique, resuma ou reformate o conteúdo — passe exatamente como recebido.
-- Se uma chamada retornar ERRO, registre e continue com a próxima tabela.
-- Processe TODAS as tabelas do texto, não pule nenhuma.\
+### REGRAS:
+- 'table_name': Nome limpo da página (substitua espaços/pontos por hífens).
+- 'content': O Markdown integral que você recebeu.
+- Não altere, não resuma e não formate o conteúdo. Apenas publique.
 """
-
-_TASK_TEMPLATE = """\
-Publique TODAS as tabelas abaixo na wiki do Azure DevOps.
-Para cada seção Markdown que começa com "# <tabela>", chame 'create_wiki_page' \
-com o table_name e o content daquela seção.
-
-=== PÁGINAS PARA PUBLICAR ===
-{pages_content}
-=============================\
-"""
-
-
-# ---------------------------------------------------------------------------
-# Factory e executor
-# ---------------------------------------------------------------------------
-
 
 def create_developer_agent(llm, tool: BaseTool) -> Agent:
-    """Cria o agente Desenvolvedor com tool-calling (hermes3:8b).
-
-    max_iterations: (nº tabelas × 2 iterações) + margem.
-    Default 60 suporta ~30 tabelas.
-    """
+    # Como o Python controla o loop, o agente só precisa de poucas iterações por página.
     return make_tool_agent(
-        role="Desenvolvedor (hermes3:8b)",
+        role="DevOps Developer (Hermes 3 8b)",
         llm=llm,
         tool=tool,
         system=_SYSTEM,
-        max_iterations=60,
+        max_iterations=5, 
     )
 
-
-def executar_developer(
-    agent: Agent,
-    pages_content: str,
-    callbacks: list | None = None,
-) -> str:
-    """Executa o Developer para publicar páginas na wiki via tool-calling.
-
-    Args:
-        agent:          Agent com tool-calling configurado.
-        pages_content:  Output bruto do Líder Técnico (Markdown das páginas).
-        callbacks:      Callbacks do LangChain para logging.
-
-    Returns:
-        Resumo da publicação retornado pelo agente.
+def executar_developer(agent: Agent, pages_content: str, callbacks: list | None = None) -> str:
+    """
+    Orquestrador Python: Divide o blocão de Markdown em páginas individuais
+    e chama o agente Developer para publicar cada uma de forma atômica.
     """
     if not pages_content.strip():
-        logger.warning("Nenhum conteúdo para publicar.")
-        return "Nenhuma página recebida para publicação."
+        return "Nenhum conteúdo para publicar."
 
-    logger.info(
-        "Recebido output do Líder Técnico (%d chars) para publicação via tool-calling",
-        len(pages_content),
-    )
+    # Split baseado no delimitador [NEW_WIKI_PAGE:nome]
+    chunks = re.split(r"\[NEW_WIKI_PAGE:(.*?)\]", pages_content)
+    
+    pages = []
+    # O split gera [lixo_inicial, nome1, conteudo1, nome2, conteudo2...]
+    for i in range(1, len(chunks), 2):
+        name = chunks[i].strip().replace(" ", "-").replace(".", "-")
+        content = chunks[i+1].strip() if (i+1) < len(chunks) else ""
+        if name and content:
+            pages.append({"name": name, "content": content})
 
-    task = _TASK_TEMPLATE.format(pages_content=pages_content)
-    logger.debug("Input para o Developer (%d chars):\n%s", len(task), task[:500])
+    logger.info(f"Iniciando publicação de {len(pages)} páginas na Wiki.")
+    results = []
 
-    result = agent.invoke({"input": task}, callbacks=callbacks)
+    for page in pages:
+        try:
+            logger.info(f"Publicando página: {page['name']}...")
+            task = f"Publique a página '{page['name']}' com este conteúdo:\n\n{page['content']}"
+            
+            # Chamada atômica: O agente foca em apenas UMA tarefa de cada vez
+            agent.invoke({"input": task}, callbacks=callbacks)
+            results.append(f"✅ {page['name']}: Publicado")
+        except Exception as e:
+            logger.error(f"Erro ao publicar {page['name']}: {e}")
+            results.append(f"❌ {page['name']}: Falha ({str(e)})")
 
-    logger.info("Developer finalizou: %s", result[:300])
-    return result
+    return "\n".join(results)
