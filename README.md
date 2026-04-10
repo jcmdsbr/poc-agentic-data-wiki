@@ -1,4 +1,4 @@
-# poc-wiki-dados
+# poc-agentic-data-wiki
 
 > **Prova de conceito** — gerador automatizado de documentação de banco de dados a partir de DDL PostgreSQL, publicando páginas Markdown diretamente no **Azure DevOps Wiki** via agentes LLM locais (Ollama).
 
