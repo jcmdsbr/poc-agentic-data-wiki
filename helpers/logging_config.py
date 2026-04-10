@@ -1,5 +1,5 @@
 """
-logging_config.py — Logging estruturado + LangChain Callback Handler.
+helpers/logging_config.py — Logging estruturado + LangChain Callback Handler.
 
 PipelineCallbackHandler:
   - Hook nativo do LangChain (BaseCallbackHandler)
@@ -26,9 +26,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 # Setup do logging
 # ---------------------------------------------------------------------------
 
-_LOG_FORMAT = (
-    "%(asctime)s │ %(levelname)-7s │ %(name)-20s │ %(message)s"
-)
+_LOG_FORMAT = "%(asctime)s │ %(levelname)-7s │ %(name)-20s │ %(message)s"
 _DATE_FORMAT = "%H:%M:%S"
 
 
@@ -40,7 +38,6 @@ def setup_logging() -> None:
         format=_LOG_FORMAT,
         datefmt=_DATE_FORMAT,
     )
-    # Reduz verbosidade de libs externas
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("urllib3").setLevel(logging.WARNING)

@@ -1,10 +1,14 @@
 """
-config.py — Fábricas de LLM e validação de configuração.
+helpers/llm_factory.py — Fábricas de LLM com retry e validação de ambiente.
 
 Modelos via Ollama:
   - DBA Sênior:     deepseek-r1  (análise + raciocínio pesado)
   - Líder Técnico:  hermes3:8b   (geração de markdown)
   - Desenvolvedor:  hermes3:8b   (tool-calling)
+
+_ResilientLLM:
+  Wrapper com retry exponencial que contorna conflitos de __setattr__ do Pydantic
+  ao herdar de Runnable em vez de BaseModel.
 """
 
 from __future__ import annotations
@@ -89,29 +93,55 @@ class _ResilientLLM(Runnable):
 
 
 # ---------------------------------------------------------------------------
-# Fábricas públicas
+# Perfis de LLM disponíveis
+# ---------------------------------------------------------------------------
+
+_OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+
+
+class LLMProfile:
+    """Perfil de configuração de um LLM: env var + modelo padrão."""
+
+    __slots__ = ("env_var", "default_model")
+
+    def __init__(self, env_var: str, default_model: str) -> None:
+        self.env_var = env_var
+        self.default_model = default_model
+
+
+# Perfis conhecidos — adicionar novos agentes aqui, sem tocar em create_llm()
+DBA_PROFILE = LLMProfile("DBA_MODEL", "deepseek-r1")
+TECH_LEAD_PROFILE = LLMProfile("TECH_LEAD_MODEL", "hermes3:8b")
+DEVELOPER_PROFILE = LLMProfile("DEVELOPER_MODEL", "hermes3:8b")
+
+
+# ---------------------------------------------------------------------------
+# Fábrica única
 # ---------------------------------------------------------------------------
 
 
-def create_dba_llm() -> _ResilientLLM:
-    """LLM do Agente 1 — DBA Sênior: deepseek-r1 via Ollama."""
-    model = os.getenv("DBA_MODEL", "deepseek-r1")
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    llm = ChatOllama(model=model, base_url=base_url, temperature=0)
+def create_llm(profile: LLMProfile) -> _ResilientLLM:
+    """Instancia um LLM Ollama com retry a partir de um LLMProfile.
+
+    O modelo efetivo é lido da variável de ambiente definida no perfil;
+    se ausente, usa o modelo padrão do perfil.
+    """
+    model = os.getenv(profile.env_var, profile.default_model)
+    llm = ChatOllama(model=model, base_url=_OLLAMA_BASE_URL, temperature=0)
     return _ResilientLLM(llm)
+
+
+# ---------------------------------------------------------------------------
+# Aliases nomeados (conveniência para os callers)
+# ---------------------------------------------------------------------------
+
+def create_dba_llm() -> _ResilientLLM:
+    return create_llm(DBA_PROFILE)
 
 
 def create_tech_lead_llm() -> _ResilientLLM:
-    """LLM do Agente 2 — Líder Técnico: hermes3:8b via Ollama."""
-    model = os.getenv("TECH_LEAD_MODEL", "hermes3:8b")
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    llm = ChatOllama(model=model, base_url=base_url, temperature=0)
-    return _ResilientLLM(llm)
+    return create_llm(TECH_LEAD_PROFILE)
 
 
 def create_developer_llm() -> _ResilientLLM:
-    """LLM do Agente 3 — Desenvolvedor: hermes3:8b via Ollama."""
-    model = os.getenv("DEVELOPER_MODEL", "hermes3:8b")
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    llm = ChatOllama(model=model, base_url=base_url, temperature=0)
-    return _ResilientLLM(llm)
+    return create_llm(DEVELOPER_PROFILE)
