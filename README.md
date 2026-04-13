@@ -11,35 +11,54 @@ O pipeline transforma um script DDL PostgreSQL em páginas de wiki ricas em cont
 ```
 DDL (arquivo ou stdin)
         │
-┌───────▼───────────────────────────────────────────┐
-│  ETAPA 0 — Parser DDL (Python, determinístico)    │
-│  Extrai tabelas, colunas, constraints, índices,   │
-│  sequences, funções, procedures, extensions,       │
-│  grants e COMMENT ON. Mapeia callables → tabelas. │
-└───────┬───────────────────────────────────────────┘
-        ↓ ParsedDDL (dataclasses estruturados)
-┌───────▼──────────────────────────────────────────┐
-│  ETAPA 1 — Agente DBA Sênior (deepseek-r1)       │
-│  Analisa uma tabela por vez e produz:             │
-│  PURPOSE · COLS · RELS · IDX_NOTES               │
-│  FUNC_NOTES · PATTERNS                           │
-│  Também gera: página de Infraestrutura            │
-└───────┬──────────────────────────────────────────┘
-        ↓ Análise semântica por tabela (texto)
-┌───────▼──────────────────────────────────────────┐
-│  ETAPA 2 — Agente Tech Lead (hermes3:8b)         │
-│  Input: contexto técnico + análise do DBA        │
-│  Output: página Markdown completa e formatada    │
-└───────┬──────────────────────────────────────────┘
-        ↓ list[{name, content}]
-┌───────▼──────────────────────────────────────────┐
-│  ETAPA 3 — Publisher (Python, sem LLM)           │
-│  AzureDevOpsWikiTool → PUT REST API              │
-│  Cria página se nova; força sobrescrita (412→retry)│
-└──────────────────────────────────────────────────┘
+┌───────▼───────────────────────────────────────────────────────┐
+│  ETAPA 0 — Parser DDL  (Python, determinístico, sem LLM)      │
+│  Extrai tabelas, colunas, constraints, índices, sequences,    │
+│  funções, procedures, extensions, grants, COMMENT ON.         │
+│  Mapeia callables → tabelas deterministicamente.              │
+│  Saída: ParsedDDL (dataclasses estruturados)                  │
+└───────┬───────────────────────────────────────────────────────┘
+        │ ParsedDDL
+┌───────▼───────────────────────────────────────────────────────┐
+│  ETAPA 1 — DBA Sênior  (deepseek-r1 via Ollama)               │
+│                                                               │
+│  ① dba_infra_agent  — executado 1x                           │
+│     Entrada: extensões + funções globais + grants             │
+│     Saída:   infra_analysis (análise da infraestrutura)       │
+│                                                               │
+│  ② dba_agent  — executado N× (uma vez por tabela, em loop)   │
+│     Entrada: contexto isolado de 1 tabela                     │
+│     Saída:   semantic_analysis com PURPOSE / COLS / RELS /    │
+│              IDX_NOTES / FUNC_NOTES / PATTERNS                │
+└───────┬───────────────────────────────────────────────────────┘
+        │ análises semânticas
+┌───────▼───────────────────────────────────────────────────────┐
+│  ETAPA 2 — Líder Técnico  (hermes3:8b via Ollama)             │
+│                                                               │
+│  ① tl_infra_agent  — executado 1x                            │
+│     Entrada: infra_context (parser) + infra_analysis (DBA)    │
+│     Saída:   Markdown da página "Infraestrutura-do-Banco"     │
+│                                                               │
+│  ② tl_agent  — executado N× (uma vez por tabela, em loop)    │
+│     Entrada: table_context (parser) + semantic_analysis (DBA) │
+│     Saída:   Markdown completo da página da tabela            │
+│              (Colunas · Constraints · Índices · Functions...  │
+└───────┬───────────────────────────────────────────────────────┘
+        │ pages_to_publish  list[{name, content}]
+┌───────▼───────────────────────────────────────────────────────┐
+│  ETAPA 3 — Publicador  (Python, sem LLM)                      │
+│  Itera pages_to_publish → AzureDevOpsWikiTool → PUT REST API  │
+│  Cria página se nova; força sobrescrita via If-Match: *.      │
+└───────────────────────────────────────────────────────────────┘
 ```
 
-A resolução de dependências (funções ↔ tabelas) é feita em Python de forma determinística, eliminando alucinações comuns do LLM em arquivos DDL grandes.
+### Por que dois agentes por papel?
+
+Cada etapa LLM (DBA e Tech Lead) usa **dois agentes com escopos distintos**: um para a infraestrutura transversal do banco (extensões, funções globais, grants) e outro para processar as tabelas individualmente em loop. Isso evita misturar dois contextos completamente diferentes no mesmo prompt e permite que cada agente tenha seu próprio `_AGENT_BACKGROUND` e `_TASK_DESCRIPTION` ajustados para o escopo.
+
+### Por que o parser Python e não o LLM?
+
+DDLs reais podem ter 60K+ caracteres. Entregar o DDL inteiro ao LLM gera alucinações e perde contexto (especialmente entre funções e as tabelas que elas referenciam). O parser extrai e isola o contexto de cada tabela deterministicamente — o LLM recebe apenas o fragmento relevante para a tarefa em mãos.
 
 ---
 
@@ -94,25 +113,40 @@ poc-wiki-dados/
 
 ## Agentes
 
-### DBA Sênior (`agents/dba.py`)
-- **Modelo**: `deepseek-r1` (modelo de raciocínio)
-- **Padrão**: LCEL chain — sem tool-calling, entrada/saída em texto
-- **Entrada**: contexto de UMA tabela formatado por `ddl_formatter.py`
-- **Saída**: documentação semântica com seções `PURPOSE`, `COLS`, `RELS`, `IDX_NOTES`, `FUNC_NOTES`, `PATTERNS`
-- **Pós-processamento**: remove blocos `<think>…</think>` emitidos pelo deepseek-r1
-- Variante: prompt separado para página de infraestrutura (extensions, funções globais, grants)
+Cada papel LLM é implementado com **dois agentes especializados**: um para infraestrutura (executado 1×) e outro para tabelas (executado N×). Todos os agentes usam LCEL chain (`prompt | llm | StrOutputParser()`) sem tool-calling.
 
-### Tech Lead (`agents/tech_lead.py`)
-- **Modelo**: `hermes3:8b` (geração eficiente de Markdown)
-- **Padrão**: LCEL chain — sem tool-calling
-- **Entrada**: contexto técnico (parser) + análise semântica (DBA)
-- **Saída**: página Markdown completa seguindo template rígido com seções: Colunas, Detalhes Técnicos, Constraints, Índices, Sequences, Functions, Procedures, Padrões, Observações
-- **Pós-processamento**: remove wrappers ` ```markdown ``` ` que o modelo pode emitir
+### DBA Sênior (`agents/dba.py`) — Etapa 1
 
-### Developer / Publisher (`agents/developer.py`)
-- **Sem LLM** — Python determinístico
-- Itera `pages_to_publish`, chama `AzureDevOpsWikiTool._run()` para cada página
-- Retorna resumo: `✅ X publicadas, ❌ Y falhas`
+Modelo: `deepseek-r1` | Padrão: LCEL chain | Pós-proc: remove blocos `<think>…</think>`
+
+| Agente | Função | Invocações | Entrada | Saída |
+|---|---|---|---|---|
+| `dba_infra_agent` | Analisa infraestrutura do banco | 1× por execução | Extensões + funções globais + grants | `infra_analysis` (texto estruturado) |
+| `dba_agent` | Analisa uma tabela | N× (loop) | Contexto isolado da tabela | `semantic_analysis` com PURPOSE / COLS / RELS / IDX_NOTES / FUNC_NOTES / PATTERNS |
+
+### Líder Técnico (`agents/tech_lead.py`) — Etapa 2
+
+Modelo: `hermes3:8b` | Padrão: LCEL chain | Pós-proc: remove wrappers ` ```markdown ``` `
+
+| Agente | Função | Invocações | Entrada | Saída |
+|---|---|---|---|---|
+| `tl_infra_agent` | Gera página de infraestrutura | 1× por execução | `infra_context` + `infra_analysis` | Markdown da página "Infraestrutura-do-Banco" |
+| `tl_agent` | Gera página de uma tabela | N× (loop) | `table_context` + `semantic_analysis` | Markdown completo da tabela (Colunas · Constraints · Índices · Sequences · Functions · Padrões) |
+
+### Publicador (`agents/developer.py`) — Etapa 3
+
+Sem LLM — Python determinístico. Itera `pages_to_publish` e chama `AzureDevOpsWikiTool._run()` para cada página. Retorna resumo: `✅ X publicadas, ❌ Y falhas`.
+
+### Primitivo Base (`agents/_base.py`)
+
+A classe `Agent` é um wrapper fino que unifica a interface de invocação para dois padrões internos:
+
+| Padrão | Quando usar | Retorna |
+|---|---|---|
+| LCEL chain | Agentes sem tools (DBA, Tech Lead) | `str` diretamente via `StrOutputParser` |
+| `AgentExecutor` | Agentes com tool-calling (futuro) | `dict["output"]` → normalizado para `str` |
+
+A factory `make_tool_agent` elimina o boilerplate de montar prompt + `AgentExecutor` para agentes com tools.
 
 ---
 

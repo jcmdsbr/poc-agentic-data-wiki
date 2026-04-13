@@ -1,49 +1,11 @@
 """
 agents/dba.py — Agente 1: DBA PostgreSQL Sênior (Etapa 1 do pipeline).
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  RESPONSABILIDADE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Produzir análise SEMÂNTICA do banco: explicar o significado de
-  negócio de cada elemento, não apenas repetir os dados técnicos
-  que já estão no DDL.
+Dois agentes com escopos distintos, ambos usando deepseek-r1 via LCEL chain:
+  • `dba_infra_agent` — analisa infraestrutura do banco (executado 1×)
+  • `dba_agent`       — analisa uma tabela por vez (executado N× em loop)
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  DOIS AGENTES — UM POR ESCOPO
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  ┌─────────────────────────────────────────────────────────────┐
-  │  ① dba_infra_agent  (create_dba_infra_agent)                │
-  │     Escopo: infraestrutura do banco (transversal)           │
-  │     Entrada: extensões instaladas + funções globais +       │
-  │              configurações de grants                        │
-  │     Saída:   análise explicando o papel de cada extensão,   │
-  │              função utilitária e bloco de permissões        │
-  │     Invocado: 1 vez por execução do pipeline                │
-  │     Executor: executar_dba_infra()                          │
-  └─────────────────────────────────────────────────────────────┘
-
-  ┌─────────────────────────────────────────────────────────────┐
-  │  ② dba_agent  (create_dba_agent)                            │
-  │     Escopo: uma tabela por vez                              │
-  │     Entrada: contexto isolado da tabela (colunas, tipos,    │
-  │              constraints, índices, sequences, functions,    │
-  │              procedures — extraídos pelo ddl_parser.py)     │
-  │     Saída:   documentação semântica estruturada:            │
-  │              PURPOSE / COLS / RELS / IDX_NOTES /            │
-  │              FUNC_NOTES / PATTERNS                          │
-  │     Invocado: N vezes (uma por tabela) em loop no workflow  │
-  │     Executor: executar_dba_tabela()                         │
-  └─────────────────────────────────────────────────────────────┘
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  MODELO / PADRÃO DE EXECUÇÃO
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Modelo:  deepseek-r1 via Ollama  (configurado em llm_factory.py)
-  Padrão:  LCEL sem tool-calling → prompt | llm | StrOutputParser()
-  Nota:    deepseek-r1 emite blocos <think>...</think> com seu
-           raciocínio interno. Os executores removem esses blocos
-           antes de retornar a análise ao workflow.
+Ver README.md → seção "DBA Sênior" para entradas, saídas e padrões de invocação.
 """
 
 from __future__ import annotations

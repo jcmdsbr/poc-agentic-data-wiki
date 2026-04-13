@@ -1,25 +1,10 @@
 """
 agents/developer.py — Agente 3: Publicador de Wiki (Etapa 3 do pipeline).
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  RESPONSABILIDADE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Receber a lista de páginas geradas pelo Tech Lead e publicar
-  cada uma no Azure DevOps Wiki via REST API.
+Não usa LLM — operação determinística de escrita via AzureDevOpsWikiTool (REST API).
+Recebe `pages_to_publish` do Tech Lead e publica cada página na wiki do Azure DevOps.
 
-  Diferente dos agentes anteriores, este módulo NÃO usa LLM.
-  A publicação é uma operação determinística de escrita (GET/PUT
-  na API do Azure DevOps), sem necessidade de raciocínio.
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  POSIÇÃO NO PIPELINE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Etapa 1 (DBA)  →  Etapa 2 (Tech Lead)  →  ★ Etapa 3 (aqui) ★
-
-  Recebe: pages_to_publish — lista de dicts [{name, content}]
-            • "Infraestrutura-do-Banco" (se existir, vem primeiro)
-            • uma entrada por tabela processada
-  Produz: resumo de publicação com status ✅/❌ por página
+Ver README.md → seção "Publicador" para detalhes de tratamento de falhas.
 """
 
 from __future__ import annotations

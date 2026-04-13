@@ -1,29 +1,13 @@
 """
 agents/_base.py — Primitivos compartilhados por todos os agentes do pipeline.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Agent  (classe)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Wrapper fino que unifica a interface de invocação para dois
-  padrões internos de execução:
+`Agent`: wrapper fino que unifica a interface de invocação para LCEL chains
+(retornam str) e AgentExecutors (retornam dict) — o chamador sempre recebe str.
 
-    • LCEL chain   → usado por DBA e Tech Lead (sem tools)
-        prompt | llm | StrOutputParser()
-        → retorna str diretamente
+`make_tool_agent`: factory para agentes com tool-calling (AgentExecutor).
+Não é usado pelos agentes LCEL atuais, mas está disponível para extensões futuras.
 
-    • AgentExecutor → usado quando o agente precisa chamar tools
-        → retorna dict com chave "output"
-
-  O chamador (workflow.py) sempre recebe uma str, independentemente
-  do padrão interno.
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  make_tool_agent  (factory)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Utilitário para criar agentes com tool-calling (AgentExecutor).
-  Elimina o boilerplate de montar prompt + AgentExecutor toda vez.
-  Não é usado pelos agentes LCEL atuais (DBA / Tech Lead), mas está
-  disponível para agentes futuros que precisem chamar ferramentas.
+Ver README.md → seção "Agentes" para detalhes dos padrões LCEL vs AgentExecutor.
 """
 
 from __future__ import annotations

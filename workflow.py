@@ -2,73 +2,10 @@
 """
 workflow.py — Orquestrador principal do pipeline DDL → Wiki.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  VISÃO GERAL DO PIPELINE SEQUENCIAL
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Sequencia as 4 etapas: Parser DDL (0) → DBA Sênior (1) → Líder Técnico (2) → Publicador (3).
+Cada etapa LLM usa dois agentes: um para infraestrutura (1×) e um para tabelas (N× em loop).
 
-  Entrada: arquivo DDL PostgreSQL (ou stdin)
-  Saída:   páginas publicadas no Azure DevOps Wiki
-
-  ┌─────────────────────────────────────────────────────────────┐
-  │  ETAPA 0 — Parser DDL (Python, determinístico, sem LLM)     │
-  │  Lê o DDL bruto e segmenta em estruturas tipadas:           │
-  │    • parsed.tables        → dict[nome → TableDDL]           │
-  │    • parsed.extensions    → lista de extensões instaladas   │
-  │    • parsed.global_functions → funções utilitárias do banco │
-  └──────────────────────────┬──────────────────────────────────┘
-                             │ ParsedDDL
-  ┌──────────────────────────▼──────────────────────────────────┐
-  │  ETAPA 1 — DBA Sênior (deepseek-r1 via Ollama)              │
-  │                                                             │
-  │  CADA PAPEL TEM DOIS AGENTES ESPECIALIZADOS:                │
-  │                                                             │
-  │  ① dba_infra_agent  →  analisa infraestrutura do banco      │
-  │     Entrada: extensões + funções globais + grants           │
-  │     Saída:   infra_analysis (texto estruturado)             │
-  │                                                             │
-  │  ② dba_agent  →  analisa UMA tabela por vez (loop)          │
-  │     Entrada: contexto isolado de 1 tabela (colunas,         │
-  │              constraints, índices, functions, procedures)   │
-  │     Saída:   semantic_analysis por tabela                   │
-  └──────────────────────────┬──────────────────────────────────┘
-                             │ análises semânticas
-  ┌──────────────────────────▼──────────────────────────────────┐
-  │  ETAPA 2 — Líder Técnico (hermes3:8b via Ollama)            │
-  │                                                             │
-  │  MESMO PADRÃO DE DOIS AGENTES:                              │
-  │                                                             │
-  │  ① tl_infra_agent  →  gera página Markdown de infra         │
-  │     Entrada: infra_context + infra_analysis (do DBA)        │
-  │     Saída:   página Markdown "Infraestrutura-do-Banco"      │
-  │                                                             │
-  │  ② tl_agent  →  gera UMA página Markdown por tabela (loop)  │
-  │     Entrada: table_context + semantic_analysis (do DBA)     │
-  │     Saída:   página Markdown da tabela                      │
-  └──────────────────────────┬──────────────────────────────────┘
-                             │ pages_to_publish
-  ┌──────────────────────────▼──────────────────────────────────┐
-  │  ETAPA 3 — Publicador (Python, sem LLM)                     │
-  │  Itera sobre pages_to_publish e envia cada página via       │
-  │  AzureDevOpsWikiTool (REST API).                            │
-  └─────────────────────────────────────────────────────────────┘
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  POR QUE DOIS AGENTES POR PAPEL?
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  A infraestrutura (extensões, funções globais, grants) é informação
-  transversal ao banco e não pertence a nenhuma tabela específica.
-  Usar um agente dedicado para ela evita poluir o contexto dos
-  agentes de tabela e permite prompts e formatos de saída distintos.
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  POR QUE O PARSER PYTHON E NÃO O LLM?
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  DDLs reais podem ter 60K+ caracteres. Entregar o DDL inteiro ao LLM
-  gera alucinações e perde contexto. O parser extrai e isola o contexto
-  de cada tabela deterministicamente, e o LLM recebe apenas o fragmento
-  relevante para a tarefa em mãos.
+Ver README.md para a arquitetura completa e detalhes de cada etapa.
 """
 
 from __future__ import annotations

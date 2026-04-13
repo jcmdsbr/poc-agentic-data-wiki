@@ -1,47 +1,11 @@
 """
 agents/tech_lead.py — Agente 2: Líder Técnico (Etapa 2 do pipeline).
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  RESPONSABILIDADE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Combinar o contexto técnico (parser) com a análise semântica
-  (DBA) e produzir páginas Markdown prontas para publicação na
-  wiki do Azure DevOps.
+Dois agentes com escopos distintos, ambos usando hermes3:8b via LCEL chain:
+  • `tl_infra_agent` — gera página Markdown de infraestrutura (executado 1×)
+  • `tl_agent`       — gera página Markdown de uma tabela (executado N× em loop)
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  DOIS AGENTES — UM POR ESCOPO (espelhando o DBA)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  ┌─────────────────────────────────────────────────────────────┐
-  │  ① tl_infra_agent  (create_tech_lead_infra_agent)           │
-  │     Escopo: página de infraestrutura do banco               │
-  │     Entrada: infra_context (parser) +                       │
-  │              infra_analysis (dba_infra_agent)               │
-  │     Saída:   Markdown da página "Infraestrutura-do-Banco"   │
-  │              com tabelas de Extensões, Funções e Permissões │
-  │     Invocado: 1 vez por execução do pipeline                │
-  │     Executor: executar_tech_lead_infra()                    │
-  └─────────────────────────────────────────────────────────────┘
-
-  ┌─────────────────────────────────────────────────────────────┐
-  │  ② tl_agent  (create_tech_lead_agent)                       │
-  │     Escopo: uma tabela por vez                              │
-  │     Entrada: table_context (parser) +                       │
-  │              semantic_analysis (dba_agent)                  │
-  │     Saída:   Markdown completo da página da tabela, com     │
-  │              seções de Colunas, Constraints, Índices,       │
-  │              Sequences, Functions, Padrões e Observações    │
-  │     Invocado: N vezes (uma por tabela) em loop no workflow  │
-  │     Executor: executar_tech_lead_tabela()                   │
-  └─────────────────────────────────────────────────────────────┘
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  MODELO / PADRÃO DE EXECUÇÃO
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Modelo:  hermes3:8b via Ollama  (configurado em llm_factory.py)
-  Padrão:  LCEL sem tool-calling → prompt | llm | StrOutputParser()
-  Nota:    hermes3 às vezes envolve a saída em blocos ```.
-           Os executores removem esses blocos antes de retornar.
+Ver README.md → seção "Líder Técnico" para entradas, saídas e padrões de invocação.
 """
 
 from __future__ import annotations
