@@ -1,11 +1,29 @@
 """
-agents/_base.py — Primitivos reutilizáveis para todos os agentes do pipeline.
+agents/_base.py — Primitivos compartilhados por todos os agentes do pipeline.
 
-Agent:
-  - Wrapper fino que padroniza a interface de invocação (LCEL chain ou AgentExecutor).
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Agent  (classe)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Wrapper fino que unifica a interface de invocação para dois
+  padrões internos de execução:
 
-make_tool_agent:
-  - Factory que monta um AgentExecutor com tool-calling, eliminando boilerplate.
+    • LCEL chain   → usado por DBA e Tech Lead (sem tools)
+        prompt | llm | StrOutputParser()
+        → retorna str diretamente
+
+    • AgentExecutor → usado quando o agente precisa chamar tools
+        → retorna dict com chave "output"
+
+  O chamador (workflow.py) sempre recebe uma str, independentemente
+  do padrão interno.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  make_tool_agent  (factory)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Utilitário para criar agentes com tool-calling (AgentExecutor).
+  Elimina o boilerplate de montar prompt + AgentExecutor toda vez.
+  Não é usado pelos agentes LCEL atuais (DBA / Tech Lead), mas está
+  disponível para agentes futuros que precisem chamar ferramentas.
 """
 
 from __future__ import annotations
@@ -20,7 +38,18 @@ logger = logging.getLogger(__name__)
 
 
 class Agent:
-    """Interface uniforme para agentes LCEL e agentes com tool-calling."""
+    """Interface uniforme para agentes LCEL e agentes com tool-calling.
+
+    Independentemente de como o agente foi construído internamente
+    (LCEL chain ou AgentExecutor), o workflow sempre chama `.invoke()`
+    e recebe uma str de volta.
+
+    Atributos:
+        role:    Nome descritivo do agente, usado em logs para identificar
+                 qual agente processou determinada etapa.
+        _runner: Objeto interno que executa a lógica — pode ser uma LCEL
+                 chain ou um AgentExecutor.
+    """
 
     __slots__ = ("role", "_runner")
 
@@ -29,7 +58,11 @@ class Agent:
         self._runner = runner
 
     def invoke(self, inputs: dict, callbacks: list | None = None) -> str:
-        config = {"callbacks": callbacks} if callbacks else {}
+        """Invoca o agente e normaliza a saída para str.
+
+        LCEL chains já retornam str via StrOutputParser.
+        AgentExecutors retornam dict — extraímos a chave "output".
+        """
         result = self._runner.invoke(inputs, config=config)
         # AgentExecutor retorna dict; LCEL chain retorna str
         if isinstance(result, dict):

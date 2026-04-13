@@ -1,15 +1,74 @@
 #!/usr/bin/env python3
 """
-workflow.py — Pipeline DDL → Wiki.
+workflow.py — Orquestrador principal do pipeline DDL → Wiki.
 
-Arquitetura:
-  0. Parser Python (ddl_parser.py) extrai e segmenta o DDL deterministicamente
-  1. DBA (deepseek-r1) analisa UMA tabela por vez com contexto pré-segmentado
-  2. Tech Lead (hermes3:8b) gera Markdown de UMA página por vez
-  3. Publicador Python envia cada página ao Azure DevOps Wiki
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  VISÃO GERAL DO PIPELINE SEQUENCIAL
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-O parser resolve o problema de cross-referência (functions↔tabelas) em Python,
-eliminando alucinações do LLM ao processar DDLs grandes.
+  Entrada: arquivo DDL PostgreSQL (ou stdin)
+  Saída:   páginas publicadas no Azure DevOps Wiki
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  ETAPA 0 — Parser DDL (Python, determinístico, sem LLM)     │
+  │  Lê o DDL bruto e segmenta em estruturas tipadas:           │
+  │    • parsed.tables        → dict[nome → TableDDL]           │
+  │    • parsed.extensions    → lista de extensões instaladas   │
+  │    • parsed.global_functions → funções utilitárias do banco │
+  └──────────────────────────┬──────────────────────────────────┘
+                             │ ParsedDDL
+  ┌──────────────────────────▼──────────────────────────────────┐
+  │  ETAPA 1 — DBA Sênior (deepseek-r1 via Ollama)              │
+  │                                                             │
+  │  CADA PAPEL TEM DOIS AGENTES ESPECIALIZADOS:                │
+  │                                                             │
+  │  ① dba_infra_agent  →  analisa infraestrutura do banco      │
+  │     Entrada: extensões + funções globais + grants           │
+  │     Saída:   infra_analysis (texto estruturado)             │
+  │                                                             │
+  │  ② dba_agent  →  analisa UMA tabela por vez (loop)          │
+  │     Entrada: contexto isolado de 1 tabela (colunas,         │
+  │              constraints, índices, functions, procedures)   │
+  │     Saída:   semantic_analysis por tabela                   │
+  └──────────────────────────┬──────────────────────────────────┘
+                             │ análises semânticas
+  ┌──────────────────────────▼──────────────────────────────────┐
+  │  ETAPA 2 — Líder Técnico (hermes3:8b via Ollama)            │
+  │                                                             │
+  │  MESMO PADRÃO DE DOIS AGENTES:                              │
+  │                                                             │
+  │  ① tl_infra_agent  →  gera página Markdown de infra         │
+  │     Entrada: infra_context + infra_analysis (do DBA)        │
+  │     Saída:   página Markdown "Infraestrutura-do-Banco"      │
+  │                                                             │
+  │  ② tl_agent  →  gera UMA página Markdown por tabela (loop)  │
+  │     Entrada: table_context + semantic_analysis (do DBA)     │
+  │     Saída:   página Markdown da tabela                      │
+  └──────────────────────────┬──────────────────────────────────┘
+                             │ pages_to_publish
+  ┌──────────────────────────▼──────────────────────────────────┐
+  │  ETAPA 3 — Publicador (Python, sem LLM)                     │
+  │  Itera sobre pages_to_publish e envia cada página via       │
+  │  AzureDevOpsWikiTool (REST API).                            │
+  └─────────────────────────────────────────────────────────────┘
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  POR QUE DOIS AGENTES POR PAPEL?
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  A infraestrutura (extensões, funções globais, grants) é informação
+  transversal ao banco e não pertence a nenhuma tabela específica.
+  Usar um agente dedicado para ela evita poluir o contexto dos
+  agentes de tabela e permite prompts e formatos de saída distintos.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  POR QUE O PARSER PYTHON E NÃO O LLM?
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  DDLs reais podem ter 60K+ caracteres. Entregar o DDL inteiro ao LLM
+  gera alucinações e perde contexto. O parser extrai e isola o contexto
+  de cada tabela deterministicamente, e o LLM recebe apenas o fragmento
+  relevante para a tarefa em mãos.
 """
 
 from __future__ import annotations
@@ -65,7 +124,16 @@ def main() -> None:
     t_start = time.perf_counter()
 
     # ==================================================================
-    # ETAPA 0 — Parser Python (determinístico)
+    # ETAPA 0 — Parser DDL (Python, determinístico, sem LLM)
+    # ------------------------------------------------------------------
+    # Lê o DDL bruto e devolve um ParsedDDL com:
+    #   • parsed.tables          → dict[schema.tabela → TableDDL]
+    #   • parsed.extensions      → extensões instaladas no banco
+    #   • parsed.global_functions → funções utilitárias não ligadas a
+    #                               nenhuma tabela específica
+    #
+    # Fazer isso em Python (e não no LLM) garante precisão total e evita
+    # alucinações ao lidar com DDLs grandes (60K+ caracteres).
     # ==================================================================
     logger.info(_sep("ETAPA 0: PARSER DDL (PYTHON)"))
     t0 = time.perf_counter()
@@ -86,7 +154,23 @@ def main() -> None:
         )
 
     # ==================================================================
-    # ETAPA 1 — DBA Sênior (deepseek-r1) — uma tabela por vez
+    # ETAPA 1 — DBA Sênior (deepseek-r1) — análise semântica
+    # ------------------------------------------------------------------
+    # O DBA Sênior possui DOIS agentes com responsabilidades distintas:
+    #
+    #   • dba_infra_agent  (instanciado 1 vez)
+    #       Analisa a infraestrutura transversal do banco:
+    #       extensões, funções utilitárias globais e grants.
+    #       Produz: infra_analysis (texto estruturado)
+    #
+    #   • dba_agent  (instanciado 1 vez, invocado N vezes em loop)
+    #       Analisa UMA tabela por vez, recebendo apenas o contexto
+    #       isolado daquela tabela (sem o DDL completo).
+    #       Produz: semantic_analysis por tabela (significado de negócio
+    #               de cada coluna, FK, índice, function, padrões)
+    #
+    # Ambos usam o mesmo LLM (deepseek-r1) mas têm _AGENT_BACKGROUND
+    # e _TASK_DESCRIPTION diferentes, ajustados para cada escopo.
     # ==================================================================
     logger.info(_sep("ETAPA 1: DBA SÊNIOR (ANÁLISE SEMÂNTICA)"))
     dba_cb = PipelineCallbackHandler("DBA")
@@ -94,7 +178,7 @@ def main() -> None:
     dba_agent = create_dba_agent(dba_llm)
     dba_infra_agent = create_dba_infra_agent(dba_llm)
 
-    # 1a. Infraestrutura
+    # 1a. Infraestrutura — agente dedicado para escopo transversal
     infra_context = format_infrastructure_context(parsed)
     infra_analysis = ""
     if infra_context.strip():
@@ -103,7 +187,7 @@ def main() -> None:
         infra_analysis = executar_dba_infra(dba_infra_agent, infra_context, callbacks=[dba_cb])
         logger.info("Infraestrutura analisada em %.1fs", time.perf_counter() - t2)
 
-    # 1b. Uma tabela por vez
+    # 1b. Tabelas — dba_agent invocado uma vez por tabela (loop sequencial)
     table_analyses: dict[str, tuple[str, str]] = {}  # full_name -> (context, analysis)
     for i, full_name in enumerate(table_names, 1):
         table = parsed.tables[full_name]
@@ -125,7 +209,21 @@ def main() -> None:
     logger.info("Etapa 1 concluída em %.1fs — %d tabelas analisadas", t_dba - t1, len(table_analyses))
 
     # ==================================================================
-    # ETAPA 2 — Líder Técnico (hermes3:8b) — uma página por vez
+    # ETAPA 2 — Líder Técnico (hermes3:8b) — geração de Markdown
+    # ------------------------------------------------------------------
+    # O Líder Técnico também possui DOIS agentes, espelhando o DBA:
+    #
+    #   • tl_infra_agent  (instanciado 1 vez)
+    #       Recebe: infra_context (parser) + infra_analysis (DBA)
+    #       Produz: página Markdown "Infraestrutura-do-Banco"
+    #
+    #   • tl_agent  (instanciado 1 vez, invocado N vezes em loop)
+    #       Recebe: table_context (parser) + semantic_analysis (DBA)
+    #       Produz: página Markdown completa da tabela, com seções de
+    #               Colunas, Constraints, Índices, Functions, Padrões
+    #
+    # As páginas geradas são acumuladas em pages_to_publish e passadas
+    # integralmente para a Etapa 3.
     # ==================================================================
     logger.info(_sep("ETAPA 2: LÍDER TÉCNICO (MARKDOWN)"))
     tl_cb = PipelineCallbackHandler("TechLead")
@@ -135,7 +233,7 @@ def main() -> None:
 
     pages_to_publish: list[dict[str, str]] = []
 
-    # 2a. Página de infraestrutura
+    # 2a. Página de infraestrutura — agente dedicado
     if infra_context.strip():
         logger.info("Gerando página de infraestrutura...")
         t3 = time.perf_counter()
@@ -146,7 +244,7 @@ def main() -> None:
             pages_to_publish.append({"name": "Infraestrutura-do-Banco", "content": infra_md})
             logger.info("  ✅ Infraestrutura gerada em %.1fs", time.perf_counter() - t3)
 
-    # 2b. Uma página por tabela
+    # 2b. Tabelas — tl_agent invocado uma vez por tabela (loop sequencial)
     for i, full_name in enumerate(table_names, 1):
         table = parsed.tables[full_name]
         table_ctx, analysis = table_analyses[full_name]
@@ -171,7 +269,11 @@ def main() -> None:
     )
 
     # ==================================================================
-    # ETAPA 3 — Publicação (Python direto, sem LLM)
+    # ETAPA 3 — Publicador (Python, sem LLM)
+    # ------------------------------------------------------------------
+    # Itera sobre pages_to_publish e envia cada página ao Azure DevOps
+    # Wiki via REST API (AzureDevOpsWikiTool).
+    # Não envolve LLM — é uma operação determinística de escrita.
     # ==================================================================
     logger.info(_sep("ETAPA 3: PUBLICAÇÃO WIKI"))
     t4 = time.perf_counter()

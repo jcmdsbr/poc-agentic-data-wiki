@@ -1,15 +1,49 @@
 """
-agents/dba.py — Agente 1: DBA PostgreSQL Sênior.
+agents/dba.py — Agente 1: DBA PostgreSQL Sênior (Etapa 1 do pipeline).
 
-Modelo:  deepseek-r1 via Ollama
-Padrão:  LCEL (sem tool-calling)
-Entrada: Contexto pré-parseado de UMA tabela (colunas, constraints, indexes,
-         functions, procedures — já extraídos pelo ddl_parser.py)
-Saída:   Documentação semântica daquela tabela em formato estruturado
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  RESPONSABILIDADE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Produzir análise SEMÂNTICA do banco: explicar o significado de
+  negócio de cada elemento, não apenas repetir os dados técnicos
+  que já estão no DDL.
 
-O DBA recebe contexto já segmentado por tabela, eliminando a necessidade
-de cross-referenciar um DDL de 60K+ chars. O parser Python faz esse
-trabalho de forma determinística.
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  DOIS AGENTES — UM POR ESCOPO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  ① dba_infra_agent  (create_dba_infra_agent)                │
+  │     Escopo: infraestrutura do banco (transversal)           │
+  │     Entrada: extensões instaladas + funções globais +       │
+  │              configurações de grants                        │
+  │     Saída:   análise explicando o papel de cada extensão,   │
+  │              função utilitária e bloco de permissões        │
+  │     Invocado: 1 vez por execução do pipeline                │
+  │     Executor: executar_dba_infra()                          │
+  └─────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  ② dba_agent  (create_dba_agent)                            │
+  │     Escopo: uma tabela por vez                              │
+  │     Entrada: contexto isolado da tabela (colunas, tipos,    │
+  │              constraints, índices, sequences, functions,    │
+  │              procedures — extraídos pelo ddl_parser.py)     │
+  │     Saída:   documentação semântica estruturada:            │
+  │              PURPOSE / COLS / RELS / IDX_NOTES /            │
+  │              FUNC_NOTES / PATTERNS                          │
+  │     Invocado: N vezes (uma por tabela) em loop no workflow  │
+  │     Executor: executar_dba_tabela()                         │
+  └─────────────────────────────────────────────────────────────┘
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  MODELO / PADRÃO DE EXECUÇÃO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Modelo:  deepseek-r1 via Ollama  (configurado em llm_factory.py)
+  Padrão:  LCEL sem tool-calling → prompt | llm | StrOutputParser()
+  Nota:    deepseek-r1 emite blocos <think>...</think> com seu
+           raciocínio interno. Os executores removem esses blocos
+           antes de retornar a análise ao workflow.
 """
 
 from __future__ import annotations
@@ -22,7 +56,7 @@ from agents._base import Agent
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Prompt para análise de UMA tabela
+# Prompts do dba_agent — escopo: UMA tabela
 # ---------------------------------------------------------------------------
 
 _AGENT_BACKGROUND = """\
@@ -71,7 +105,7 @@ Foque no SIGNIFICADO DE NEGÓCIO, não repita os dados técnicos.
 """
 
 # ---------------------------------------------------------------------------
-# Prompt para infraestrutura
+# Prompts do dba_infra_agent — escopo: infraestrutura transversal do banco
 # ---------------------------------------------------------------------------
 
 _INFRA_AGENT_BACKGROUND = """\
@@ -103,11 +137,16 @@ Documente a infraestrutura deste banco PostgreSQL.
 """
 
 # ---------------------------------------------------------------------------
-# Factory e executor
+# Factories — criam instâncias de Agent prontas para uso
 # ---------------------------------------------------------------------------
 
 def create_dba_agent(llm) -> Agent:
-    """Cria o agente DBA usando LCEL (sem tools)."""
+    """Cria o dba_agent: analisa UMA tabela por vez (escopo: tabela).
+
+    Usado no loop da Etapa 1b do workflow. A mesma instância é reutilizada
+    para todas as tabelas — apenas o conteúdo de _TASK_DESCRIPTION muda
+    a cada invocação.
+    """
     prompt = ChatPromptTemplate.from_messages([
         ("system", _AGENT_BACKGROUND),
         ("human", "{input}"),
@@ -117,7 +156,12 @@ def create_dba_agent(llm) -> Agent:
 
 
 def create_dba_infra_agent(llm) -> Agent:
-    """Cria um agente DBA específico para documentar infraestrutura."""
+    """Cria o dba_infra_agent: analisa infraestrutura do banco (escopo: banco).
+
+    Invocado apenas 1 vez por execução do pipeline (Etapa 1a do workflow).
+    Cobre extensões, funções globais e grants — informações transversais
+    que não pertencem a nenhuma tabela específica.
+    """
     prompt = ChatPromptTemplate.from_messages([
         ("system", _INFRA_AGENT_BACKGROUND),
         ("human", "{input}"),
@@ -131,7 +175,14 @@ def executar_dba_tabela(
     table_context: str,
     callbacks: list | None = None,
 ) -> str:
-    """Executa o DBA para UMA tabela e retorna documentação semântica limpa."""
+    """Executa o dba_agent para UMA tabela e retorna a análise semântica.
+
+    Chamado N vezes pelo workflow (uma por tabela). A saída alimenta o
+    tl_agent na Etapa 2b como semantic_analysis.
+
+    O deepseek-r1 emite blocos <think>...</think> com raciocínio interno;
+    eles são removidos antes de retornar para manter a saída limpa.
+    """
     raw = agent.invoke(
         {"input": _TASK_DESCRIPTION.format(table_context=table_context)},
         callbacks=callbacks,
@@ -145,7 +196,11 @@ def executar_dba_infra(
     infra_context: str,
     callbacks: list | None = None,
 ) -> str:
-    """Executa o DBA para documentar infraestrutura."""
+    """Executa o dba_infra_agent e retorna a análise de infraestrutura.
+
+    Chamado 1 vez pelo workflow (Etapa 1a). A saída alimenta o
+    tl_infra_agent na Etapa 2a como infra_analysis.
+    """
     raw = agent.invoke(
         {"input": _INFRA_TASK_DESCRIPTION.format(infra_context=infra_context)},
         callbacks=callbacks,

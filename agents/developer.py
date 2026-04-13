@@ -1,8 +1,25 @@
 """
-agents/developer.py — Agente 3: Publicador de Wiki.
+agents/developer.py — Agente 3: Publicador de Wiki (Etapa 3 do pipeline).
 
-Publica páginas diretamente na Wiki do Azure DevOps usando Python.
-Não usa LLM — a publicação é uma operação determinística.
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  RESPONSABILIDADE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Receber a lista de páginas geradas pelo Tech Lead e publicar
+  cada uma no Azure DevOps Wiki via REST API.
+
+  Diferente dos agentes anteriores, este módulo NÃO usa LLM.
+  A publicação é uma operação determinística de escrita (GET/PUT
+  na API do Azure DevOps), sem necessidade de raciocínio.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  POSIÇÃO NO PIPELINE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Etapa 1 (DBA)  →  Etapa 2 (Tech Lead)  →  ★ Etapa 3 (aqui) ★
+
+  Recebe: pages_to_publish — lista de dicts [{name, content}]
+            • "Infraestrutura-do-Banco" (se existir, vem primeiro)
+            • uma entrada por tabela processada
+  Produz: resumo de publicação com status ✅/❌ por página
 """
 
 from __future__ import annotations
@@ -13,13 +30,19 @@ logger = logging.getLogger(__name__)
 
 
 def publicar_paginas(pages: list[dict[str, str]]) -> str:
-    """Publica uma lista de páginas na wiki.
+    """Publica todas as páginas geradas pelo Tech Lead na wiki (Etapa 3).
+
+    Itera sobre pages_to_publish em ordem — infraestrutura primeiro,
+    depois as tabelas — e envia cada página via AzureDevOpsWikiTool.
+    Se uma página falhar, o erro é registrado e o loop continua para
+    não interromper a publicação das demais.
 
     Args:
-        pages: Lista de dicts com 'name' e 'content'.
+        pages: Lista de dicts com 'name' (título da página na wiki)
+               e 'content' (Markdown gerado pelo Tech Lead).
 
     Returns:
-        Resumo com status de cada página.
+        Resumo textual com status ✅/❌ de cada página e totalizador.
     """
     if not pages:
         return "Nenhuma página para publicar."

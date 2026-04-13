@@ -1,12 +1,47 @@
 """
-agents/tech_lead.py — Agente 2: Líder Técnico.
+agents/tech_lead.py — Agente 2: Líder Técnico (Etapa 2 do pipeline).
 
-Modelo:  hermes3:8b via Ollama
-Padrão:  LCEL (sem tool-calling)
-Entrada: Contexto técnico de UMA tabela + análise semântica do DBA
-Saída:   Markdown completo de UMA página wiki
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  RESPONSABILIDADE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Combinar o contexto técnico (parser) com a análise semântica
+  (DBA) e produzir páginas Markdown prontas para publicação na
+  wiki do Azure DevOps.
 
-Processa UMA tabela por vez (orquestrado pelo workflow.py).
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  DOIS AGENTES — UM POR ESCOPO (espelhando o DBA)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  ① tl_infra_agent  (create_tech_lead_infra_agent)           │
+  │     Escopo: página de infraestrutura do banco               │
+  │     Entrada: infra_context (parser) +                       │
+  │              infra_analysis (dba_infra_agent)               │
+  │     Saída:   Markdown da página "Infraestrutura-do-Banco"   │
+  │              com tabelas de Extensões, Funções e Permissões │
+  │     Invocado: 1 vez por execução do pipeline                │
+  │     Executor: executar_tech_lead_infra()                    │
+  └─────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  ② tl_agent  (create_tech_lead_agent)                       │
+  │     Escopo: uma tabela por vez                              │
+  │     Entrada: table_context (parser) +                       │
+  │              semantic_analysis (dba_agent)                  │
+  │     Saída:   Markdown completo da página da tabela, com     │
+  │              seções de Colunas, Constraints, Índices,       │
+  │              Sequences, Functions, Padrões e Observações    │
+  │     Invocado: N vezes (uma por tabela) em loop no workflow  │
+  │     Executor: executar_tech_lead_tabela()                   │
+  └─────────────────────────────────────────────────────────────┘
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  MODELO / PADRÃO DE EXECUÇÃO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Modelo:  hermes3:8b via Ollama  (configurado em llm_factory.py)
+  Padrão:  LCEL sem tool-calling → prompt | llm | StrOutputParser()
+  Nota:    hermes3 às vezes envolve a saída em blocos ```.
+           Os executores removem esses blocos antes de retornar.
 """
 
 from __future__ import annotations
@@ -18,7 +53,7 @@ from agents._base import Agent
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Prompt para página de tabela
+# Prompts do tl_agent — escopo: UMA tabela
 # ---------------------------------------------------------------------------
 
 _AGENT_BACKGROUND = """\
@@ -107,7 +142,7 @@ Gere a página Markdown wiki para a tabela abaixo.
 """
 
 # ---------------------------------------------------------------------------
-# Prompt para página de infraestrutura
+# Prompts do tl_infra_agent — escopo: infraestrutura transversal do banco
 # ---------------------------------------------------------------------------
 
 _INFRA_AGENT_BACKGROUND = """\
@@ -153,11 +188,16 @@ Gere a página Markdown de infraestrutura.
 """
 
 # ---------------------------------------------------------------------------
-# Factory e executores
+# Factories — criam instâncias de Agent prontas para uso
 # ---------------------------------------------------------------------------
 
 def create_tech_lead_agent(llm) -> Agent:
-    """Cria o agente Tech Lead para gerar página de UMA tabela."""
+    """Cria o tl_agent: gera a página Markdown de UMA tabela (escopo: tabela).
+
+    Usado no loop da Etapa 2b do workflow. A mesma instância é reutilizada
+    para todas as tabelas — apenas os dados em _TASK_DESCRIPTION mudam
+    a cada invocação (table_context + semantic_analysis).
+    """
     prompt = ChatPromptTemplate.from_messages([
         ("system", _AGENT_BACKGROUND),
         ("human", "{input}"),
@@ -167,7 +207,10 @@ def create_tech_lead_agent(llm) -> Agent:
 
 
 def create_tech_lead_infra_agent(llm) -> Agent:
-    """Cria o agente Tech Lead para gerar página de infraestrutura."""
+    """Cria o tl_infra_agent: gera a página Markdown de infraestrutura.
+
+    Invocado apenas 1 vez por execução do pipeline (Etapa 2a do workflow).
+    """
     prompt = ChatPromptTemplate.from_messages([
         ("system", _INFRA_AGENT_BACKGROUND),
         ("human", "{input}"),
@@ -182,7 +225,14 @@ def executar_tech_lead_tabela(
     semantic_analysis: str,
     callbacks: list | None = None,
 ) -> str:
-    """Gera markdown de UMA tabela combinando contexto técnico + análise semântica."""
+    """Executa o tl_agent para UMA tabela e retorna o Markdown da página.
+
+    Chamado N vezes pelo workflow (uma por tabela). O Markdown gerado é
+    acumulado em pages_to_publish e enviado para a Etapa 3 (publicador).
+
+    O hermes3 às vezes insiste em emitir blocos ```markdown; eles são
+    removidos para garantir Markdown puro na wiki.
+    """
     raw = agent.invoke(
         {"input": _TASK_DESCRIPTION.format(
             table_context=table_context,
@@ -204,7 +254,11 @@ def executar_tech_lead_infra(
     infra_analysis: str,
     callbacks: list | None = None,
 ) -> str:
-    """Gera markdown da página de infraestrutura."""
+    """Executa o tl_infra_agent e retorna o Markdown da página de infraestrutura.
+
+    Chamado 1 vez pelo workflow (Etapa 2a). O Markdown gerado é adicionado
+    como primeira entrada em pages_to_publish antes das páginas de tabela.
+    """
     raw = agent.invoke(
         {"input": _INFRA_TASK_DESCRIPTION.format(
             infra_context=infra_context,
