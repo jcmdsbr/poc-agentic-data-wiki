@@ -41,21 +41,21 @@ def make_tool_agent(
     role: str,
     llm: Any,
     tool: Any,
-    system: str,
+    agent_background: str,
     max_iterations: int = 15,
 ) -> Agent:
     """Cria um Agent com tool-calling usando AgentExecutor.
 
     Args:
-        role:           Nome/papel do agente (para logs).
-        llm:            LLM já instanciado (ex: _ResilientLLM).
-        tool:           BaseTool que o agente pode chamar.
-        system:         System prompt — quem é o agente e suas regras.
-        max_iterations: Limite de iterações do AgentExecutor.
+        role:             Nome/papel do agente (para logs).
+        llm:              LLM já instanciado (ex: _ResilientLLM).
+        tool:             BaseTool que o agente pode chamar.
+        agent_background: System prompt — persona, contexto e regras do agente.
+        max_iterations:   Limite de iterações do AgentExecutor.
                         Regra: (nº máximo de itens × 2) + 20% de margem.
     """
     prompt = ChatPromptTemplate.from_messages([
-        ("system", system),
+        ("system", agent_background),
         ("human", "{input}"),
         ("placeholder", "{agent_scratchpad}"),  # obrigatório para tool-calling
     ])

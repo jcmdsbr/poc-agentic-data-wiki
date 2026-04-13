@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 # Prompt para página de tabela
 # ---------------------------------------------------------------------------
 
-_SYSTEM = """\
+_AGENT_BACKGROUND = """\
 Você é um Líder Técnico. Gere UMA página Markdown para wiki documentando uma tabela.
 
 Você receberá:
@@ -94,7 +94,7 @@ REGRAS:
 - Emita Markdown PURO.\
 """
 
-_TASK_TEMPLATE = """\
+_TASK_DESCRIPTION = """\
 Gere a página Markdown wiki para a tabela abaixo.
 
 === CONTEXTO TÉCNICO (dados do parser) ===
@@ -110,7 +110,7 @@ Gere a página Markdown wiki para a tabela abaixo.
 # Prompt para página de infraestrutura
 # ---------------------------------------------------------------------------
 
-_INFRA_SYSTEM = """\
+_INFRA_AGENT_BACKGROUND = """\
 Você é um Líder Técnico. Gere UMA página Markdown documentando a infraestrutura \
 do banco PostgreSQL (extensões, funções globais, grants).
 
@@ -140,7 +140,7 @@ REGRAS:
 - Comece direto com "# Infraestrutura do Banco".\
 """
 
-_INFRA_TASK = """\
+_INFRA_TASK_DESCRIPTION = """\
 Gere a página Markdown de infraestrutura.
 
 === CONTEXTO TÉCNICO ===
@@ -159,7 +159,7 @@ Gere a página Markdown de infraestrutura.
 def create_tech_lead_agent(llm) -> Agent:
     """Cria o agente Tech Lead para gerar página de UMA tabela."""
     prompt = ChatPromptTemplate.from_messages([
-        ("system", _SYSTEM),
+        ("system", _AGENT_BACKGROUND),
         ("human", "{input}"),
     ])
     chain = prompt | llm | StrOutputParser()
@@ -169,7 +169,7 @@ def create_tech_lead_agent(llm) -> Agent:
 def create_tech_lead_infra_agent(llm) -> Agent:
     """Cria o agente Tech Lead para gerar página de infraestrutura."""
     prompt = ChatPromptTemplate.from_messages([
-        ("system", _INFRA_SYSTEM),
+        ("system", _INFRA_AGENT_BACKGROUND),
         ("human", "{input}"),
     ])
     chain = prompt | llm | StrOutputParser()
@@ -184,7 +184,7 @@ def executar_tech_lead_tabela(
 ) -> str:
     """Gera markdown de UMA tabela combinando contexto técnico + análise semântica."""
     raw = agent.invoke(
-        {"input": _TASK_TEMPLATE.format(
+        {"input": _TASK_DESCRIPTION.format(
             table_context=table_context,
             semantic_analysis=semantic_analysis,
         )},
@@ -206,7 +206,7 @@ def executar_tech_lead_infra(
 ) -> str:
     """Gera markdown da página de infraestrutura."""
     raw = agent.invoke(
-        {"input": _INFRA_TASK.format(
+        {"input": _INFRA_TASK_DESCRIPTION.format(
             infra_context=infra_context,
             infra_analysis=infra_analysis,
         )},

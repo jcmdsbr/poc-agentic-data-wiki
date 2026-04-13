@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 # Prompt para análise de UMA tabela
 # ---------------------------------------------------------------------------
 
-_SYSTEM = """\
+_AGENT_BACKGROUND = """\
 Você é um DBA PostgreSQL Sênior. Responda SEMPRE em português brasileiro.
 
 Você receberá o contexto técnico COMPLETO de UMA tabela PostgreSQL, incluindo:
@@ -61,7 +61,7 @@ REGRAS:
 - Para campos como external_id, external_uid: explique integração externa.\
 """
 
-_TASK_TEMPLATE = """\
+_TASK_DESCRIPTION = """\
 Analise esta tabela PostgreSQL e produza a documentação semântica. \
 Foque no SIGNIFICADO DE NEGÓCIO, não repita os dados técnicos.
 
@@ -74,7 +74,7 @@ Foque no SIGNIFICADO DE NEGÓCIO, não repita os dados técnicos.
 # Prompt para infraestrutura
 # ---------------------------------------------------------------------------
 
-_INFRA_SYSTEM = """\
+_INFRA_AGENT_BACKGROUND = """\
 Você é um DBA PostgreSQL Sênior. Responda SEMPRE em português brasileiro.
 
 Você receberá informações sobre extensões, funções utilitárias globais e grants \
@@ -94,7 +94,7 @@ GRANTS:
 REGRAS: Emita SOMENTE o formato acima. Sem texto livre.\
 """
 
-_INFRA_TASK = """\
+_INFRA_TASK_DESCRIPTION = """\
 Documente a infraestrutura deste banco PostgreSQL.
 
 === CONTEXTO ===
@@ -109,7 +109,7 @@ Documente a infraestrutura deste banco PostgreSQL.
 def create_dba_agent(llm) -> Agent:
     """Cria o agente DBA usando LCEL (sem tools)."""
     prompt = ChatPromptTemplate.from_messages([
-        ("system", _SYSTEM),
+        ("system", _AGENT_BACKGROUND),
         ("human", "{input}"),
     ])
     chain = prompt | llm | StrOutputParser()
@@ -119,7 +119,7 @@ def create_dba_agent(llm) -> Agent:
 def create_dba_infra_agent(llm) -> Agent:
     """Cria um agente DBA específico para documentar infraestrutura."""
     prompt = ChatPromptTemplate.from_messages([
-        ("system", _INFRA_SYSTEM),
+        ("system", _INFRA_AGENT_BACKGROUND),
         ("human", "{input}"),
     ])
     chain = prompt | llm | StrOutputParser()
@@ -133,7 +133,7 @@ def executar_dba_tabela(
 ) -> str:
     """Executa o DBA para UMA tabela e retorna documentação semântica limpa."""
     raw = agent.invoke(
-        {"input": _TASK_TEMPLATE.format(table_context=table_context)},
+        {"input": _TASK_DESCRIPTION.format(table_context=table_context)},
         callbacks=callbacks,
     )
     cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
@@ -147,7 +147,7 @@ def executar_dba_infra(
 ) -> str:
     """Executa o DBA para documentar infraestrutura."""
     raw = agent.invoke(
-        {"input": _INFRA_TASK.format(infra_context=infra_context)},
+        {"input": _INFRA_TASK_DESCRIPTION.format(infra_context=infra_context)},
         callbacks=callbacks,
     )
     cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
